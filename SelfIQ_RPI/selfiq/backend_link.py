@@ -42,7 +42,7 @@ class BackendLink:
             return response
         response = {'type': 'result', 'id': identifier}
         try:
-            if command not in ('tcp.enable', 'tcp.disable', 'status', 'light.test',
+            if command not in ('tcp.enable', 'tcp.disable', 'wifi.update', 'status', 'light.test',
                                'guide.start', 'guide.stop', 'guide.status',
                                'node.reset', 'snapshot.request', 'roi.set',
                                'calibrate', 'calibration.commit',

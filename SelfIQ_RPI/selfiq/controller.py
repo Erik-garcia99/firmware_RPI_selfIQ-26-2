@@ -12,6 +12,9 @@ from .credential_integrity import read_state, write_state
 
 log = logging.getLogger('selfiq')
 
+# Longer than the camera's five connection attempts and AP retry interval.
+WIFI_UPDATE_SECONDS = 600
+
 
 class Controller:
     def __init__(self, config, network, clock=time.monotonic):
@@ -33,6 +36,7 @@ class Controller:
         self.recovery_count = 0
         self.empty_ap_since = None
         self.pairing_until = 0
+        self.wifi_update_until = 0
 
     def touch(self):
         with self.lock:
@@ -101,6 +105,8 @@ class Controller:
 
     def configure(self, creds):
         with self.lock:
+            creds.validate()
+            changed_network = self.creds is not None and creds != self.creds
             # Never replace an existing SSH/network connection with the setup SSID.
             if self._sta_connected():
                 raise RuntimeError('STA ya conectada: no se cambia su red activa')
@@ -119,9 +125,18 @@ class Controller:
                 self.error = ''
                 self.ap_wanted = self.recovery_ap = False
                 self.pairing_until = 0
+                self.wifi_update_until = 0
                 self.touch()
-                # El emparejamiento se abre únicamente desde Agregar dispositivo.
+                # First setup does not enroll nodes. A network replacement opens
+                # a separate, bounded credential-update window, not discovery.
                 self.net.stop_ap()
+                if changed_network:
+                    try:
+                        self.reopen_wifi_update()
+                    except (ValueError, RuntimeError):
+                        # A failed AP must not undo verified STA or saved credentials.
+                        self.error = 'Wi-Fi conectado; no pudo abrirse AP para actualizar dispositivos'
+                        log.exception('[NETWORK] WIFI_UPDATE_AP_FAILED; STA conservada')
             except Exception as e:
                 self.error = str(e) if isinstance(e, RuntimeError) else 'Error al configurar; consulte logs'
                 log.exception('Configuración Wi-Fi incompleta')
@@ -172,6 +187,16 @@ class Controller:
                 self.recovery_count = 0
                 if self.error == 'WIFI_RETRY_EXHAUSTED':
                     self.error = ''
+                if self.wifi_update_until:
+                    if now < self.wifi_update_until:
+                        # No idle closure: late nodes must have time to find the AP.
+                        self.ap_wanted = True
+                        self.net.start_ap(connected=True)
+                        return
+                    self.wifi_update_until = 0
+                    if now >= self.pairing_until:
+                        self.ap_wanted = False
+                        self.net.stop_ap()
                 if self.recovery_ap:
                     # With one radio AP must follow the channel of the recovered STA.
                     self.net.start_ap(connected=True)
@@ -206,9 +231,33 @@ class Controller:
                 raise RuntimeError('No se pudo habilitar AP')
             self.error = ''
 
+    def reopen_wifi_update(self):
+        with self.lock:
+            # Do not distribute an old password when NetworkManager is using an
+            # unrelated profile. The portal already verified this saved profile.
+            if not self._sta_connected() or not self.creds or not self.profile \
+                    or not self.net.active(self.profile):
+                raise ValueError('La red activa no coincide con las credenciales guardadas; configure Wi-Fi desde el AP')
+            self.creds.validate()
+            self.online = True
+            self.wifi_update_until = self.clock() + WIFI_UPDATE_SECONDS
+            self.recovery_ap = False
+            self.ap_wanted = True
+            self.touch()
+            self.last_ap_attempt = 0
+            self._start_ap()
+            if not self.net.ap_healthy():
+                raise RuntimeError('No se pudo habilitar AP para actualizar Wi-Fi')
+            self.error = ''
+            log.info('[NETWORK] WIFI_UPDATE_OPEN; credenciales verificadas, ventana=%ds',
+                     WIFI_UPDATE_SECONDS)
+
     def stop_provisioning(self):
         with self.lock:
             self.pairing_until = 0
+            # Discovery cancellation/expiry must not close credential recovery.
+            if self.clock() < self.wifi_update_until:
+                return
             if self.recovery_ap:
                 raise ValueError('AP en recuperacion; espere a que salgan los clientes')
             self.ap_wanted = False
@@ -230,11 +279,16 @@ class Controller:
             self.net.stop_ap()
 
     def can_distribute(self):
-        return bool(not self.busy and self.clock() < self.pairing_until
-                    and self.ap_wanted and self.online and self.creds and self.net.ap_healthy())
+        with self.lock:
+            updating = self.clock() < self.wifi_update_until
+            return bool(not self.busy and (self.clock() < self.pairing_until or updating)
+                        and self.ap_wanted and self.online and self.creds and self.net.ap_healthy()
+                        and (not updating or (self.profile and self.net.active(self.profile))))
 
     def status(self):
         return {'recovery_ap': self.recovery_ap, 'wifi_connected': self.online,
+                'wifi_update_active': self.clock() < self.wifi_update_until,
+                'wifi_update_seconds_remaining': max(0, int(self.wifi_update_until - self.clock())),
                 'recovery_attempts': self.recovery_count, 'estado': 'conectando' if self.busy else ('conectado' if self.online else 'esperando_configuracion'),
                 'ap_activo': self.net.ap_healthy(), 'ssid': self.creds.ssid if self.creds else None,
                 'configuracion_requerida': self.configuration_required(),

@@ -44,10 +44,11 @@ class TCPService:
                 elif frame.header == HEADER and frame.kind == 4 and frame.action == 1 and not frame.data:
                     await asyncio.to_thread(self.ctrl.touch)
                     mqtt_ok, backend_ok, storage_ok = self.health()
+                    can_distribute = await asyncio.to_thread(self.ctrl.can_distribute)
                     # v1: version, wifi, backend, mqtt, storage, action (1=stay,2=try STA)
                     payload = encode(ACK, 4, 2, bytes((1, int(self.ctrl.online),
                         int(backend_ok), int(mqtt_ok), int(storage_ok),
-                        2 if self.ctrl.can_distribute() else 1)))
+                        2 if can_distribute else 1)))
                 elif frame.header == ACK and frame.kind == 3 and frame.action == 0:
                     # Receipt acknowledgment, not proof ESP joined the final Wi-Fi.
                     break
@@ -161,17 +162,18 @@ def create_app(config, network=None):
         try:
             if command == 'tcp.enable':
                 await asyncio.to_thread(ctrl.reopen)
+            elif command == 'wifi.update':
+                await asyncio.to_thread(ctrl.reopen_wifi_update)
             elif command == 'tcp.disable':
                 if ctrl.recovery_ap:
                     raise ValueError('AP en recuperacion; hay clientes locales o periodo de espera')
-                await tcp.close()
                 await asyncio.to_thread(ctrl.stop_provisioning)
             else:
                 raise ValueError('Orden no permitida')
         finally:
             ctrl.busy = False
         await tcp.reconcile()
-        if command == 'tcp.enable' and tcp.server is None:
+        if command in ('tcp.enable', 'wifi.update') and tcp.server is None:
             raise ValueError('No se pudo iniciar TCP')
         return await execute('status')
 
@@ -294,7 +296,8 @@ def create_app(config, network=None):
                 host = request.headers.get('host', '')
                 if (host.split(':')[0] not in (config.ap_ip, '127.0.0.1', 'localhost')
                         and request.url.path not in ('/admin/ap/enable', '/admin/tcp/enable',
-                                                    '/admin/tcp/disable', '/admin/backend/configure')
+                                                    '/admin/tcp/disable', '/admin/wifi/update',
+                                                    '/admin/backend/configure')
                         and request.url.path not in CAMERA_PATHS):
                     raise HTTPException(403, 'Host no permitido')
                 origin = request.headers.get('origin')
@@ -530,6 +533,14 @@ def create_app(config, network=None):
         return {'mensaje': 'Solicitada apertura de AP + TCP con las credenciales Wi-Fi guardadas',
                 'inactividad_segundos': config.idle_seconds}
 
+    @app.post('/admin/wifi/update')
+    async def update_device_wifi(request: Request):
+        admin(request)
+        try:
+            return await execute('wifi.update')
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(409, str(exc)) from None
+
     @app.post('/admin/tcp/disable')
     async def stop_provisioning(request: Request):
         admin(request)
@@ -539,11 +550,11 @@ def create_app(config, network=None):
             raise HTTPException(409, 'El AP debe permanecer disponible durante recuperacion')
         ctrl.busy = True
         try:
-            await tcp.close()
             await asyncio.to_thread(ctrl.stop_provisioning)
         finally:
             ctrl.busy = False
-        return {'mensaje': 'TCP y AP cerrados; credenciales Wi-Fi conservadas'}
+        await tcp.reconcile()
+        return {'mensaje': 'Emparejamiento cerrado; se conserva la actualización Wi-Fi si está activa'}
     return app
 
 def main():
