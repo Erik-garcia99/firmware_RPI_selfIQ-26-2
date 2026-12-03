@@ -109,7 +109,7 @@ def create_app(config, network=None):
     jobs = set()
 
     async def execute(command, message=None):
-        if command in {'snapshot.request', 'roi.set', 'light.test', 'guide.start',
+        if command in {'snapshot.request', 'roi.set', 'cfg.set', 'light.test', 'guide.start',
                        'guide.stop', 'guide.status', 'calibrate',
                        'calibration.commit', 'calibration.cancel', 'calibration.status'}:
             body = message or {}
@@ -137,6 +137,8 @@ def create_app(config, network=None):
             return await asyncio.to_thread(mqtt_bridge.request_snapshot, message or {})
         if command == 'roi.set':
             return await asyncio.to_thread(mqtt_bridge.set_rois, message or {})
+        if command == 'cfg.set':
+            return await asyncio.to_thread(mqtt_bridge.set_cfg, message or {})
         if command == 'light.test':
             return await asyncio.to_thread(mqtt_bridge.test_light, message or {})
         if command == 'guide.start':
