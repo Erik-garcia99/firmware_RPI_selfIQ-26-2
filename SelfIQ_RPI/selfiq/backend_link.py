@@ -42,10 +42,10 @@ class BackendLink:
             return response
         response = {'type': 'result', 'id': identifier}
         try:
-            if command not in ('tcp.enable', 'tcp.disable', 'status', 'light.test',
+            if command not in ('tcp.enable', 'tcp.disable', 'wifi.update', 'status', 'light.test',
                                'guide.start', 'guide.stop', 'guide.status',
                                'node.reset', 'snapshot.request', 'roi.set',
-                               'calibrate', 'calibration.commit',
+                               'cfg.set', 'calibrate', 'calibration.commit',
                                'calibration.cancel', 'calibration.status'):
                 raise ValueError('Orden no permitida')
             operation = asyncio.create_task(self.execute(command, message))

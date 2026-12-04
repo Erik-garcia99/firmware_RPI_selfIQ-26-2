@@ -708,7 +708,7 @@ class MQTTBridge:
                 payload = json.loads(bytes(payload))
             except (TypeError, ValueError):
                 return False
-        if not isinstance(payload, dict) or payload.get('type') != 'roi_ack':
+        if not isinstance(payload, dict) or payload.get('type') not in ('roi_ack', 'cfg_ack'):
             return False
         req_id = payload.get('req_id')
         if not isinstance(req_id, str):
@@ -720,10 +720,72 @@ class MQTTBridge:
             waiter['result'] = {'ok': payload.get('ok') is True,
                                 'version': payload.get('version'),
                                 'count': payload.get('count'),
+                                'profile': payload.get('profile'),
+                                'interval_s': payload.get('interval_s'),
+                                'ttl_s': payload.get('ttl_s'),
                                 'error': (payload.get('error')
                                           if isinstance(payload.get('error'), str) else None)}
             waiter['event'].set()
             return True
+
+    # --- Perfil de muestreo (cfg.set + cfg_ack, Fase 7B) ---
+    def set_cfg(self, message):
+        node_id = message.get('node_id')
+        branch_id = message.get('branch_id')
+        module = message.get('module') or self.ROI_MODULE
+        req_id = message.get('req_id')
+        profile = message.get('profile')
+        interval_s = message.get('interval_s')
+        ttl_s = message.get('ttl_s')
+        if (not isinstance(node_id, str) or not UUID_RE.fullmatch(node_id)
+                or not isinstance(branch_id, str) or not UUID_RE.fullmatch(branch_id)
+                or module != self.ROI_MODULE):
+            raise ValueError('Identidad del nodo o módulo inválido')
+        if not isinstance(req_id, str) or not self.ROI_REQ_RE.fullmatch(req_id):
+            raise ValueError('req_id inválido')
+        if profile not in ('high', 'normal', 'low', 'base'):
+            raise ValueError('Perfil de muestreo inválido')
+        for name, value in (('interval_s', interval_s), ('ttl_s', ttl_s)):
+            if (isinstance(value, bool) or not isinstance(value, int)
+                    or not 5 <= value <= 3600):
+                raise ValueError(f'{name} inválido')
+        if not self.connected or not self.subscriptions_ready.wait(5):
+            raise ValueError('MQTT no está listo para aplicar la configuración')
+
+        topic = f'selfiq/{branch_id}/{node_id}/{module}/command'
+        waiter = {'event': threading.Event(), 'req_id': req_id, 'result': None}
+        with self._roi_lock:
+            if req_id in self._roi_waiters:
+                raise ValueError('Ya hay una configuración pendiente con ese req_id')
+            self._roi_waiters[req_id] = waiter
+        started = time.monotonic()
+        try:
+            payload = json.dumps({'type': 'cfg.set', 'req_id': req_id,
+                                  'profile': profile, 'interval_s': interval_s,
+                                  'ttl_s': ttl_s}, separators=(',', ':'))
+            log.info('CFG set solicitado: nodo=%s req=%s profile=%s interval=%ss ttl=%ss',
+                     node_id, req_id, profile, interval_s, ttl_s)
+            info = self.client.publish(topic, payload, qos=1, retain=False)
+            if info.rc != mqtt.MQTT_ERR_SUCCESS:
+                raise RuntimeError('No se pudo publicar cfg.set')
+            info.wait_for_publish(timeout=10)
+            if not waiter['event'].wait(15):
+                log.warning('CFG set sin ACK: nodo=%s req=%s timeout=15s', node_id, req_id)
+                raise ValueError('Sin ACK del nodo (timeout 15s)')
+            result = waiter['result']
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if not result or result.get('ok') is not True:
+                error = (result or {}).get('error') or 'El nodo rechazó la configuración'
+                log.warning('CFG set rechazado: nodo=%s req=%s error=%s',
+                            node_id, req_id, error)
+                raise ValueError(error)
+            log.info('CFG set confirmado: nodo=%s req=%s profile=%s duracion_ms=%d',
+                     node_id, req_id, profile, duration_ms)
+            return {'cfg': True, 'ok': True, 'profile': profile,
+                    'interval_s': interval_s, 'ttl_s': ttl_s, 'req_id': req_id}
+        finally:
+            with self._roi_lock:
+                self._roi_waiters.pop(req_id, None)
 
     # --- Calibración de zonas (Fase 4) ---
     def _ensure_cal_store(self):

@@ -23,19 +23,35 @@ al mismo rango privado libre. El programa rechaza solapar ese rango con STA.
 
 ## Flujo
 
+> Actualización de recuperación Wi-Fi (ESP32-CAM): la primera configuración no
+> abre emparejamiento. Un cambio verificado de SSID/contraseña abre AP + STA/TCP
+> por 10 minutos para entregar las credenciales ya guardadas. El botón
+> **Actualizar Wi-Fi de dispositivos** (`wifi.update` por WSS, o
+> `POST /admin/wifi/update` con token administrativo local) reabre esa ventana
+> sin solicitar contraseña ni registrar nodos. La RPI exige que esté activo el
+> perfil de esas credenciales. `tcp.enable` conserva sus 120 s para altas;
+> `tcp.disable` no cancela una actualización Wi-Fi en curso. Estas ventanas
+> tienen plazo fijo, no extensible por solicitudes de los nodos. Las
+> credenciales solo se entregan por el TCP local, nunca por WSS/backend.
+>
+> Para actualizar un servicio instalado: `sudo bash update_registration.sh`
+> desde este directorio. Cambiar el código del repositorio no actualiza
+> `/opt/selfiq`. Conservar configuración e identidad; no ejecutar instalación
+> completa ni borrar NVS de la CAM para recuperar su conexión.
+
 1. Arranque: carga el último perfil verificado e intenta conectar con DHCP.
 2. Sin configuración válida o si falla la conexión: levanta AP y DHCP. El
    usuario se conecta a SelfIQ-Admi y abre la URL indicada. No es un portal
    cautivo con apertura automática; la página no necesita Internet.
-3. El usuario envía SSID/contraseña, o SSID/usuario/contraseña para Enterprise.
+3. El usuario envía SSID/contraseña para Wi-Fi Personal WPA2.
 4. Comprueba conexión local e IP; no exige Internet ni valida el backend.
    Solo después guarda el perfil actual en /var/lib/selfiq/credentials.json.
-5. Con STA verificada mantiene AP y TCP para entregar TLVs a las ESP32.
-   Antes de verificar, las solicitudes reciben NACK; deben reintentar.
-6. Cada solicitud válida entregada reinicia 300 s. Transcurrido ese tiempo,
-   cierra clientes y servidor TCP, DHCP y AP; STA queda conectada. La página
-   no mantiene abierto el AP por consultar estado. Un ACK confirma recepción
-   del mensaje, no que la ESP ya conectó al Wi-Fi definitivo.
+5. En la primera configuración apaga AP/TCP: **Agregar dispositivo** abre la
+   ventana de alta de 120 s. Al reemplazar una red guardada, abre la ventana
+   independiente de actualización de credenciales de 600 s.
+6. Las ventanas tienen plazo fijo; las solicitudes no las extienden. Después
+   cierra clientes y servidor TCP, DHCP y AP; STA queda conectada. Un ACK
+   confirma recepción del mensaje, no que la ESP ya conectó al Wi-Fi definitivo.
 7. Sin credenciales verificadas, el AP no vence: el usuario aún debe configurar.
    Si STA cae, vuelve a AP y reintenta el perfil guardado cada 60 s.
 8. En arranque posterior con credenciales que funcionan, entra directamente
