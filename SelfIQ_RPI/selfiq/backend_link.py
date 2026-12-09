@@ -21,6 +21,7 @@ class BackendLink:
         self.results = OrderedDict()
         self.identity = None
         self.registration_status = 'not_configured'
+        self.registration_message = None
         self.branch_id = None
         self.changed = asyncio.Event()
         self.socket = None
@@ -116,10 +117,15 @@ class BackendLink:
                     if not isinstance(auth, dict) or auth.get('type') != 'auth_status':
                         raise ValueError('Respuesta de registro incorrecta')
                     self.registration_status = auth.get('status', 'registration_rejected')
+                    self.registration_message = auth.get('message')
                     self.branch_id = auth.get('branch_id')
                     self.connected = self.registration_status == 'registered'
-                    delay = 1
+                    if self.connected:
+                        delay = 1
                     log.info('Registro backend: %s', self.registration_status)
+                    if not self.connected:
+                        log.warning('Backend no autorizó el gateway: %s',
+                                    self.registration_message or 'sin detalle')
                     if auth.get('gateway_token'):
                         # El backend emitió el token propio de este gateway: guardarlo
                         # y reconectar. El token de sucursal solo sirve para el alta.

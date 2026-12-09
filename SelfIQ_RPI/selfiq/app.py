@@ -356,6 +356,7 @@ def create_app(config, network=None):
                 **ctrl.status(), 'tcp_activo': tcp.server is not None, 'backend_conectado': backend.connected,
                 'gateway_id': config.gateway_id, 'branch_id': backend.branch_id,
                 'registration_status': backend.registration_status,
+                'registration_message': backend.registration_message,
                 'registration_alert': 'Corrija el token de sucursal' if backend.registration_status in ('token_invalid', 'registration_rejected') else None}
 
     # Almacenamiento en memoria de la ultima imagen por nodo.
