@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import time
@@ -37,6 +38,19 @@ UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 REQUEST = 'selfiq/esp32_setup'
 NODE_TYPES = {'guide', 'access_counter', 'shelf_cam', 'environment'}
 NODE_TYPE_ALIASES = {'shelf_guide': 'guide', 'occupancy': 'access_counter', 'camera': 'shelf_cam'}
+
+
+def mqtt_endpoint(environ=None):
+    """Destino y credenciales del broker local (sin secretos en logs)."""
+    env = os.environ if environ is None else environ
+    host = (env.get('SELFIQ_MQTT_HOST') or '127.0.0.1').strip() or '127.0.0.1'
+    try:
+        port = int(env.get('SELFIQ_MQTT_PORT') or 1883)
+    except (TypeError, ValueError):
+        port = 1883
+    if not 1 <= port <= 65535:
+        port = 1883
+    return host, port, env.get('SELFIQ_MQTT_USER') or '', env.get('SELFIQ_MQTT_PASSWORD') or ''
 
 GUIDE_MODULE = 'shelf_monitor'
 GUIDE_BOOT_RE = re.compile(r'^[0-9a-f]{8}$')
@@ -1046,7 +1060,8 @@ class MQTTBridge:
             self._request_guide_states()
 
     def _on_connect_fail(self, client, userdata):
-        log.warning('MQTT: no se pudo conectar a 127.0.0.1:1883; reintentando')
+        log.warning('MQTT: no se pudo conectar a %s; reintentando',
+                    getattr(self, '_mqtt_endpoint', '127.0.0.1:1883'))
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         self.connected = False
@@ -1236,13 +1251,17 @@ class MQTTBridge:
             log.exception('[STORAGE] No se pudo abrir SQLite; red/registro siguen disponibles')
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id='selfiq-gateway-bridge')
+        host, port, user, password = mqtt_endpoint()
+        self._mqtt_endpoint = f'{host}:{port}'
+        if user:
+            self.client.username_pw_set(user, password or None)
         self.client.on_subscribe = self._on_subscribe
         self.client.on_connect_fail = self._on_connect_fail
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
-        self.client.connect_async('127.0.0.1', 1883, keepalive=45)
+        self.client.connect_async(host, port, keepalive=45)
         self.client.loop_start()
         self.worker = asyncio.create_task(self._worker(), name='selfiq-mqtt-registrations')
         self._ensure_cal_store()
