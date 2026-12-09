@@ -31,11 +31,12 @@ from selfiq.models import Config
 from test_support import make_config
 
 
-def signed_backend(gateways, api_token):
+def signed_backend(gateways, api_token, issue_token=None):
     """Test peer implementing the deployed backend's challenge/enroll exchange."""
     app = FastAPI()
     app.state.sessions = {}
     app.state.proofs = []
+    app.state.issued = set()
 
     @app.websocket('/ws/gateways/{identifier}')
     async def link(ws: WebSocket, identifier: str):
@@ -50,6 +51,14 @@ def signed_backend(gateways, api_token):
         if proof['branch_token'] != gateways.get(identifier):
             await ws.send_json({'type': 'auth_status', 'status': 'registration_rejected'})
             await ws.close(code=1008)
+            return
+        if issue_token and identifier not in app.state.issued:
+            # Alta: el backend emite el token propio; el gateway debe guardarlo y reconectar.
+            app.state.issued.add(identifier)
+            gateways[identifier] = issue_token
+            await ws.send_json({'type': 'auth_status', 'status': 'registered',
+                                'branch_id': 'branch-01', 'gateway_token': issue_token})
+            await ws.close(code=1012)
             return
         session = {'ws': ws, 'pending': {}}
         app.state.sessions[identifier] = session
@@ -138,6 +147,57 @@ class CloudConfigTests(unittest.TestCase):
 
 
 class TLSLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gateway_token_issued_on_enrollment_is_saved_and_reused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
+            now = datetime.now(timezone.utc)
+            cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now-timedelta(minutes=1)).not_valid_after(now+timedelta(days=1))
+                .add_extension(x509.SubjectAlternativeName([
+                    x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+                .sign(key, hashes.SHA256()))
+            (path/'cert.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            (path/'key.pem').write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            trust = ssl.create_default_context(cafile=str(path/'cert.pem'))
+            gateways = {'rpi-test': 'T' * 32}
+            app = signed_backend(gateways, 'A' * 32, issue_token='N' * 32)
+            sock = socket.socket(); sock.bind(('127.0.0.1', 0))
+            self.addCleanup(sock.close)
+            port = sock.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(app, log_level='error', access_log=False,
+                ssl_certfile=str(path/'cert.pem'), ssl_keyfile=str(path/'key.pem')))
+            async def execute(command, message=None): return {'executed': command}
+            config = make_config(gateway_id='rpi-test', gateway_token='T' * 32,
+                gateway_state_file=str(path/'gateway.json'),
+                backend_ws_url=f'https://127.0.0.1:{port}')
+            link = BackendLink(config, execute)
+            def tls_connect(url, **kwargs): return connect(url, ssl=trust, proxy=None, **kwargs)
+            server_task = asyncio.create_task(server.serve(sockets=[sock]))
+            link_task = None
+            try:
+                for _ in range(200):
+                    if server.started: break
+                    await asyncio.sleep(.01)
+                self.assertTrue(server.started)
+                with patch('selfiq.backend_link.connect', tls_connect):
+                    link_task = asyncio.create_task(link.run())
+                    for _ in range(400):
+                        if link.connected and len(app.state.proofs) >= 2: break
+                        await asyncio.sleep(.01)
+                    self.assertTrue(link.connected)
+                    self.assertEqual(config.gateway_token, 'N' * 32)
+                    self.assertEqual(app.state.proofs[-1]['branch_token'], 'N' * 32)
+            finally:
+                if link_task:
+                    link_task.cancel(); await asyncio.gather(link_task, return_exceptions=True)
+                server.should_exit = True
+                await asyncio.wait_for(server_task, 5)
+                sock.close()
+
     async def test_verified_tls_registration_command_and_reconnect(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

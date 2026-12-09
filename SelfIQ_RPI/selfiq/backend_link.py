@@ -4,6 +4,7 @@ from collections import OrderedDict
 import json
 import logging
 import random
+import time
 from urllib.parse import quote
 
 from websockets.asyncio.client import connect
@@ -40,6 +41,17 @@ class BackendLink:
             if command != old_command:
                 return {'type': 'result', 'id': identifier, 'ok': False, 'error': 'ID reutilizado para otra orden'}
             return response
+        # Una orden vencida no se ejecuta: el backend ya dejó de esperarla.
+        expires_at = message.get('expires_at')
+        if expires_at is not None:
+            if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+                return {'type': 'protocol_error', 'error': 'Expiración inválida'}
+            if expires_at < time.time():
+                response = {'type': 'result', 'id': identifier, 'ok': False, 'error': 'Orden vencida'}
+                self.results[identifier] = (command, response)
+                if len(self.results) > 128:
+                    self.results.popitem(last=False)
+                return response
         response = {'type': 'result', 'id': identifier}
         try:
             if command not in ('tcp.enable', 'tcp.disable', 'wifi.update', 'status', 'light.test',
@@ -108,6 +120,19 @@ class BackendLink:
                     self.connected = self.registration_status == 'registered'
                     delay = 1
                     log.info('Registro backend: %s', self.registration_status)
+                    if auth.get('gateway_token'):
+                        # El backend emitió el token propio de este gateway: guardarlo
+                        # y reconectar. El token de sucursal solo sirve para el alta.
+                        try:
+                            await asyncio.to_thread(identity.save, self.config.backend_ws_url,
+                                                   auth['gateway_token'])
+                        except (ValueError, TypeError, OSError):
+                            log.error('No pudo guardarse el token propio del gateway')
+                        else:
+                            self.registration_status = 'connecting'
+                            self.changed.set()
+                            await ws.close(code=1012)
+                            continue
                     if self.registration_status not in ('registered', 'token_invalid'):
                         await ws.wait_closed()
                     else:
