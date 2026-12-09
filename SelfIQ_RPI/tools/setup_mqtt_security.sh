@@ -36,7 +36,8 @@ gateway_id="${gateway_id:-local}"
 [[ "$gateway_id" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || { echo "gateway_id inválido: $gateway_id"; exit 1; }
 gw_user="gw-$gateway_id"
 
-install -d -m 700 "$cert_dir"
+# 755: el usuario mosquitto debe poder entrar a la carpeta; la llave sigue en 600.
+install -d -m 755 "$cert_dir"
 install -d -m 700 /etc/selfiq
 
 # --- CA local de SelfIQ (se conserva entre reinstalaciones) ---
@@ -121,6 +122,17 @@ topic readwrite selfiq/#
 EOF
 chown mosquitto:mosquitto "$acl_file"
 chmod 600 "$acl_file"
+
+# Retira configuraciones legadas que abren el broker en claro o sin credencial.
+# Se renombran (no se borran) para poder revertir.
+for legacy in /etc/mosquitto/conf.d/*.conf; do
+  [[ -e "$legacy" ]] || continue
+  [[ "$legacy" == "$conf_file" ]] && continue
+  if grep -qE '^[[:space:]]*(allow_anonymous[[:space:]]+true|listener[[:space:]]+1883([[:space:]]|$))' "$legacy"; then
+    mv "$legacy" "$legacy.disabled"
+    echo "Configuración MQTT legada desactivada: $legacy -> $legacy.disabled"
+  fi
+done
 
 # --- Broker: un solo listener TLS; el gateway entra por loopback ---
 # Sin per_listener_settings: otros archivos de conf.d cargan antes y Mosquitto
