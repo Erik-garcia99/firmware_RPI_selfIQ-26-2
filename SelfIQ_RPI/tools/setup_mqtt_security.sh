@@ -67,8 +67,8 @@ EOF
   printf '%s\n' "$ap_ip" > "$cert_dir/.ap_ip"
   chmod 600 "$cert_dir/.ap_ip"
 fi
-chown root:mosquitto "$cert_dir/server.key" "$cert_dir/server.crt" "$cert_dir/ca.crt" 2>/dev/null || true
-chmod 640 "$cert_dir/server.key"
+chown mosquitto:mosquitto "$cert_dir/server.key" 2>/dev/null || true
+chmod 600 "$cert_dir/server.key"
 chmod 644 "$cert_dir/server.crt" "$cert_dir/ca.crt"
 
 # --- Usuario y contraseña del gateway ---
@@ -92,10 +92,14 @@ if [[ "${SELFIQ_MQTT_USER:-}" != "$gw_user" ]]; then
   set -a; . "$mqtt_env"; set +a
 fi
 
-touch "$passwd_file"
-chown root:mosquitto "$passwd_file"
-chmod 640 "$passwd_file"
-mosquitto_passwd -b "$passwd_file" "$SELFIQ_MQTT_USER" "$SELFIQ_MQTT_PASSWORD"
+# Mosquitto 2.1 exige que los archivos de secretos pertenezcan al usuario del
+# servicio. Se genera en un temporal root y se instala como mosquitto:mosquitto.
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+if [[ -f "$passwd_file" ]]; then cat "$passwd_file" > "$work_dir/passwd"; else : > "$work_dir/passwd"; fi
+chmod 600 "$work_dir/passwd"
+mosquitto_passwd -b "$work_dir/passwd" "$SELFIQ_MQTT_USER" "$SELFIQ_MQTT_PASSWORD"
+install -o mosquitto -g mosquitto -m 600 "$work_dir/passwd" "$passwd_file"
 
 # --- ACL: el gateway administra toda la jerarquía SelfIQ ---
 cat > "$acl_file" <<EOF
@@ -106,8 +110,8 @@ topic readwrite selfiq/#
 # Los usuarios de nodo se agregan al registrar cada nodo (Fase 2):
 # topic write selfiq/<branch>/<node>/+/telemetry
 EOF
-chown root:mosquitto "$acl_file"
-chmod 640 "$acl_file"
+chown mosquitto:mosquitto "$acl_file"
+chmod 600 "$acl_file"
 
 # --- Broker: TLS para nodos, loopback autenticado para el gateway ---
 cat > "$conf_file" <<EOF
