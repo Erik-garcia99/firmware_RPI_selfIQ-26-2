@@ -87,9 +87,11 @@ fi
 # existentes; ver tools/setup_mqtt_security.sh (Fase 1 del plan de seguridad).
 # No modifica perfiles Wi-Fi de wlan0 ni las interfaces AP/STA.
 install -m 755 "$task_source_dir/tools/setup_mqtt_security.sh" /opt/selfiq/tools/setup_mqtt_security.sh
+install -m 755 "$task_source_dir/tools/setup_firewall.sh" /opt/selfiq/tools/setup_firewall.sh
 bash /opt/selfiq/tools/setup_mqtt_security.sh
 # Config is authoritative on reinstallation; do not silently alter interface mapping/token.
 configured_ap="$(/opt/selfiq/.venv/bin/python -c 'import json; print(json.load(open("/etc/selfiq/config.json"))["ap_interface"])')"
+configured_ap_ip="$(/opt/selfiq/.venv/bin/python -c 'import json; print(json.load(open("/etc/selfiq/config.json"))["ap_ip"])')"
 if [[ ! "$configured_ap" =~ ^[a-zA-Z0-9_-]{1,15}$ ]]; then echo 'Interfaz inválida en config.json'; exit 1; fi
 install -d /etc/NetworkManager/conf.d
 cat > /etc/NetworkManager/conf.d/90-selfiq-ap.conf <<EOF
@@ -99,6 +101,11 @@ EOF
 install -m 644 "$task_source_dir/selfiq.service" /etc/systemd/system/selfiq.service
 systemctl daemon-reload
 systemctl enable selfiq.service
+# Firewall (Fase 5): entrada denegada salvo nodos, AP de aprovisionamiento y SSH.
+# IOT_CIDR/ADMIN_CIDR se autodetectan de la Wi-Fi; se pueden pasar por entorno.
+IOT_IFACE="$sta_iface" AP_CIDR="${AP_CIDR:-$(python3 -c \
+  'import ipaddress,sys; print(ipaddress.ip_network(sys.argv[1]+"/24", strict=False))' "$configured_ap_ip")}" \
+  bash /opt/selfiq/tools/setup_firewall.sh
 # La instalación no inicia ni reinicia SelfIQ, para proteger la conexión remota.
 echo 'Servicio instalado, pero no iniciado. Para iniciarlo: sudo systemctl start selfiq.service'
 echo 'Instalado. Estado: sudo systemctl status selfiq --no-pager'
