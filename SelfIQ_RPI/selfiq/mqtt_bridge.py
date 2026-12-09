@@ -1226,6 +1226,7 @@ class MQTTBridge:
                 if self.mqtt_auth is not None:
                     try:
                         await asyncio.to_thread(self.mqtt_auth.grant_node, mac, esp_id, branch_id)
+                        log.info('ACL MQTT ampliada: mac=%s nodo=%s sucursal=%s', mac, esp_id, branch_id)
                     except (OSError, ValueError, RuntimeError):
                         log.exception('No se pudo ampliar la ACL MQTT de %s', mac)
                 client_id = 'esp-' + mac.replace(':', '').lower()
