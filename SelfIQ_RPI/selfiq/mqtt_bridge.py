@@ -41,16 +41,17 @@ NODE_TYPE_ALIASES = {'shelf_guide': 'guide', 'occupancy': 'access_counter', 'cam
 
 
 def mqtt_endpoint(environ=None):
-    """Destino y credenciales del broker local (sin secretos en logs)."""
+    """Destino, credenciales y CA del broker local (sin secretos en logs)."""
     env = os.environ if environ is None else environ
     host = (env.get('SELFIQ_MQTT_HOST') or '127.0.0.1').strip() or '127.0.0.1'
     try:
-        port = int(env.get('SELFIQ_MQTT_PORT') or 1883)
+        port = int(env.get('SELFIQ_MQTT_PORT') or 8883)
     except (TypeError, ValueError):
-        port = 1883
+        port = 8883
     if not 1 <= port <= 65535:
-        port = 1883
-    return host, port, env.get('SELFIQ_MQTT_USER') or '', env.get('SELFIQ_MQTT_PASSWORD') or ''
+        port = 8883
+    return (host, port, env.get('SELFIQ_MQTT_USER') or '',
+            env.get('SELFIQ_MQTT_PASSWORD') or '', env.get('SELFIQ_MQTT_CA') or '')
 
 GUIDE_MODULE = 'shelf_monitor'
 GUIDE_BOOT_RE = re.compile(r'^[0-9a-f]{8}$')
@@ -1251,8 +1252,11 @@ class MQTTBridge:
             log.exception('[STORAGE] No se pudo abrir SQLite; red/registro siguen disponibles')
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id='selfiq-gateway-bridge')
-        host, port, user, password = mqtt_endpoint()
+        host, port, user, password, ca = mqtt_endpoint()
         self._mqtt_endpoint = f'{host}:{port}'
+        if ca:
+            # Verificación estricta del certificado del broker; nunca insegura.
+            self.client.tls_set(ca_certs=ca)
         if user:
             self.client.username_pw_set(user, password or None)
         self.client.on_subscribe = self._on_subscribe
