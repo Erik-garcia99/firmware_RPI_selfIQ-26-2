@@ -13,17 +13,20 @@ from .controller import Controller
 from .backend_link import BackendLink
 from .backend_config import websocket_url
 from .mqtt_bridge import MQTTBridge
+from .mqtt_auth import MqttAuth, valid_mac
 from .calibration import (CalibrationCommandError, ReferenceSpoolFull,
                           parse_multipart_reference)
 from .influx_sync import run_influx_sync
-from .protocol import HEADER, ACK, NACK, encode, read_frame, credentials_frame
+from .protocol import (HEADER, ACK, NACK, MQTT_CREDENTIALS, encode, read_frame,
+                       credentials_frame, mqtt_credential_frames)
 
 
 log = logging.getLogger('selfiq')
 
 class TCPService:
-    def __init__(self, controller):
+    def __init__(self, controller, mqtt_auth=None):
         self.ctrl = controller
+        self.mqtt_auth = mqtt_auth
         self.server = None
         self.clients = set()
         self.health = lambda: (False, False, False)
@@ -49,6 +52,22 @@ class TCPService:
                     payload = encode(ACK, 4, 2, bytes((1, int(self.ctrl.online),
                         int(backend_ok), int(mqtt_ok), int(storage_ok),
                         2 if can_distribute else 1)))
+                elif frame.header == HEADER and frame.kind == 2 and frame.action == 1:
+                    # Alta MQTT: el nodo envía su MAC y recibe credenciales y CA.
+                    mac = frame.data.decode('ascii', 'ignore').upper()
+                    if self.mqtt_auth is None or not valid_mac(mac):
+                        payload = NACK
+                    else:
+                        await asyncio.to_thread(self.ctrl.touch)
+                        try:
+                            blob = await asyncio.to_thread(self.mqtt_auth.credentials, mac)
+                            for part in mqtt_credential_frames(blob):
+                                writer.write(part)
+                                await writer.drain()
+                            continue
+                        except (OSError, ValueError, RuntimeError):
+                            log.exception('No se pudieron generar credenciales MQTT para %s', mac)
+                            payload = NACK
                 elif frame.header == ACK and frame.kind == 3 and frame.action == 0:
                     # Receipt acknowledgment, not proof ESP joined the final Wi-Fi.
                     break
@@ -105,7 +124,8 @@ class TCPService:
 
 def create_app(config, network=None):
     ctrl = Controller(config, network or Network(config))
-    tcp = TCPService(ctrl)
+    mqtt_auth = MqttAuth()
+    tcp = TCPService(ctrl, mqtt_auth)
     jobs = set()
 
     async def execute(command, message=None):
@@ -180,7 +200,7 @@ def create_app(config, network=None):
         return await execute('status')
 
     backend = BackendLink(config, execute)
-    mqtt_bridge = MQTTBridge(config, backend)
+    mqtt_bridge = MQTTBridge(config, backend, mqtt_auth)
     tcp.health = lambda: (mqtt_bridge.connected, backend.connected,
                          mqtt_bridge.outbox is not None and not mqtt_bridge.storage_error)
 

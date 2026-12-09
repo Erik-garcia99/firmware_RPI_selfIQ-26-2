@@ -64,9 +64,10 @@ GUIDE_SAMPLE_MAX_AGE_SECONDS = 30
 
 
 class MQTTBridge:
-    def __init__(self, config, backend):
+    def __init__(self, config, backend, mqtt_auth=None):
         self.config = config
         self.backend = backend
+        self.mqtt_auth = mqtt_auth
         self.client = None
         self.connected = False
         self.queue = asyncio.Queue(maxsize=64)
@@ -593,6 +594,11 @@ class MQTTBridge:
             if waiter['result'] is not True:
                 raise ValueError('El nodo no pudo borrar su identidad de NVS')
             log.info('Borrado de identidad confirmado por nodo=%s', node_id)
+            if self.mqtt_auth is not None:
+                try:
+                    self.mqtt_auth.revoke_node(node_id)
+                except (OSError, ValueError, RuntimeError):
+                    log.exception('No se pudo revocar la ACL MQTT de %s', node_id)
             return {'identity_reset': True, 'node_id': node_id}
         finally:
             with self.reset_lock:
@@ -1216,6 +1222,12 @@ class MQTTBridge:
                 esp_id, branch_id = response['esp_id'], response['branch_id']
                 if not UUID_RE.fullmatch(esp_id) or not UUID_RE.fullmatch(branch_id):
                     raise ValueError('El backend devolvió IDs incorrectos')
+                # La ACL debe estar lista antes de que el nodo reciba su identidad.
+                if self.mqtt_auth is not None:
+                    try:
+                        await asyncio.to_thread(self.mqtt_auth.grant_node, mac, esp_id, branch_id)
+                    except (OSError, ValueError, RuntimeError):
+                        log.exception('No se pudo ampliar la ACL MQTT de %s', mac)
                 client_id = 'esp-' + mac.replace(':', '').lower()
                 topic = 'selfiq/esp32_setup/response/' + client_id
                 # MAC | UUID de nodo | UUID de sucursal
