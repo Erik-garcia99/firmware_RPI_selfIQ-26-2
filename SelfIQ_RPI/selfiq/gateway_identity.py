@@ -1,4 +1,4 @@
-"""Persistent device identity and branch token, independent of saved Wi-Fi."""
+"""Persistent device identity and gateway token, independent of saved Wi-Fi."""
 import base64
 from pathlib import Path
 import json
@@ -12,7 +12,7 @@ from .models import atomic_json, re_safe_id
 def validate_backend(url, token):
     websocket_url(url)
     if not isinstance(token, str) or not 32 <= len(token) <= 255 or any(c.isspace() for c in token):
-        raise ValueError('Token de sucursal incorrecto')
+        raise ValueError('Token del gateway incorrecto')
 
 
 class GatewayIdentity:
@@ -35,6 +35,8 @@ class GatewayIdentity:
 
     def apply(self):
         self.config.gateway_id = self.data['gateway_id']
+        # `branch_token` es la clave histórica del archivo; hoy guarda el token
+        # propio del gateway (el de sucursal solo se usa en el alta).
         self.config.gateway_token = self.data['branch_token']
 
     def save(self, url, token):

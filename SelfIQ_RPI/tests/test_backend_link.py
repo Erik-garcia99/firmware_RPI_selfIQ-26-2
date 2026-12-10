@@ -1,5 +1,7 @@
 import asyncio
+import json
 import re
+import time
 from dataclasses import replace
 import unittest
 import tempfile
@@ -99,6 +101,47 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=('10.1.1.20', 100)), base_url='http://10.1.1.1') as client:
             self.assertEqual((await client.get('/')).status_code, 403)
             self.assertEqual((await client.get('/status', headers={'X-SelfIQ-Token':'T'*32})).status_code, 200)
+
+class BackendCommandTTLTests(unittest.IsolatedAsyncioTestCase):
+    def make_link(self, executed):
+        from selfiq.backend_link import BackendLink
+
+        async def execute(command, message):
+            executed.append(command)
+            return {}
+
+        return BackendLink(Config(), execute)
+
+    async def test_expired_command_is_not_executed(self):
+        executed = []
+        link = self.make_link(executed)
+        result = await link.process(json.dumps({'type': 'command', 'id': 'c1',
+                                               'command': 'status', 'expires_at': time.time() - 1}))
+        self.assertEqual(result, {'type': 'result', 'id': 'c1', 'ok': False, 'error': 'Orden vencida'})
+        self.assertFalse(executed)
+
+    async def test_fresh_command_executes(self):
+        executed = []
+        link = self.make_link(executed)
+        result = await link.process(json.dumps({'type': 'command', 'id': 'c2',
+                                               'command': 'status', 'expires_at': time.time() + 30}))
+        self.assertTrue(result['ok'])
+        self.assertEqual(executed, ['status'])
+
+    async def test_command_without_expiration_keeps_working(self):
+        executed = []
+        link = self.make_link(executed)
+        result = await link.process(json.dumps({'type': 'command', 'id': 'c3', 'command': 'status'}))
+        self.assertTrue(result['ok'])
+        self.assertEqual(executed, ['status'])
+
+    async def test_invalid_expiration_is_rejected(self):
+        executed = []
+        link = self.make_link(executed)
+        result = await link.process(json.dumps({'type': 'command', 'id': 'c4',
+                                               'command': 'status', 'expires_at': 'ayer'}))
+        self.assertEqual(result, {'type': 'protocol_error', 'error': 'Expiración inválida'})
+        self.assertFalse(executed)
 
 class TCPTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

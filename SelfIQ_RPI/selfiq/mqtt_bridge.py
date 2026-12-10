@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import time
@@ -38,6 +39,20 @@ REQUEST = 'selfiq/esp32_setup'
 NODE_TYPES = {'guide', 'access_counter', 'shelf_cam', 'environment'}
 NODE_TYPE_ALIASES = {'shelf_guide': 'guide', 'occupancy': 'access_counter', 'camera': 'shelf_cam'}
 
+
+def mqtt_endpoint(environ=None):
+    """Destino, credenciales y CA del broker local (sin secretos en logs)."""
+    env = os.environ if environ is None else environ
+    host = (env.get('SELFIQ_MQTT_HOST') or '127.0.0.1').strip() or '127.0.0.1'
+    try:
+        port = int(env.get('SELFIQ_MQTT_PORT') or 8883)
+    except (TypeError, ValueError):
+        port = 8883
+    if not 1 <= port <= 65535:
+        port = 8883
+    return (host, port, env.get('SELFIQ_MQTT_USER') or '',
+            env.get('SELFIQ_MQTT_PASSWORD') or '', env.get('SELFIQ_MQTT_CA') or '')
+
 GUIDE_MODULE = 'shelf_monitor'
 GUIDE_BOOT_RE = re.compile(r'^[0-9a-f]{8}$')
 GUIDE_APPLIED = {'on', 'off', 'rejected', 'error'}
@@ -49,9 +64,10 @@ GUIDE_SAMPLE_MAX_AGE_SECONDS = 30
 
 
 class MQTTBridge:
-    def __init__(self, config, backend):
+    def __init__(self, config, backend, mqtt_auth=None):
         self.config = config
         self.backend = backend
+        self.mqtt_auth = mqtt_auth
         self.client = None
         self.connected = False
         self.queue = asyncio.Queue(maxsize=64)
@@ -578,6 +594,11 @@ class MQTTBridge:
             if waiter['result'] is not True:
                 raise ValueError('El nodo no pudo borrar su identidad de NVS')
             log.info('Borrado de identidad confirmado por nodo=%s', node_id)
+            if self.mqtt_auth is not None:
+                try:
+                    self.mqtt_auth.revoke_node(node_id)
+                except (OSError, ValueError, RuntimeError):
+                    log.exception('No se pudo revocar la ACL MQTT de %s', node_id)
             return {'identity_reset': True, 'node_id': node_id}
         finally:
             with self.reset_lock:
@@ -1046,7 +1067,8 @@ class MQTTBridge:
             self._request_guide_states()
 
     def _on_connect_fail(self, client, userdata):
-        log.warning('MQTT: no se pudo conectar a 127.0.0.1:1883; reintentando')
+        log.warning('MQTT: no se pudo conectar a %s; reintentando',
+                    getattr(self, '_mqtt_endpoint', '127.0.0.1:1883'))
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         self.connected = False
@@ -1200,6 +1222,13 @@ class MQTTBridge:
                 esp_id, branch_id = response['esp_id'], response['branch_id']
                 if not UUID_RE.fullmatch(esp_id) or not UUID_RE.fullmatch(branch_id):
                     raise ValueError('El backend devolvió IDs incorrectos')
+                # La ACL debe estar lista antes de que el nodo reciba su identidad.
+                if self.mqtt_auth is not None:
+                    try:
+                        await asyncio.to_thread(self.mqtt_auth.grant_node, mac, esp_id, branch_id)
+                        log.info('ACL MQTT ampliada: mac=%s nodo=%s sucursal=%s', mac, esp_id, branch_id)
+                    except (OSError, ValueError, RuntimeError):
+                        log.exception('No se pudo ampliar la ACL MQTT de %s', mac)
                 client_id = 'esp-' + mac.replace(':', '').lower()
                 topic = 'selfiq/esp32_setup/response/' + client_id
                 # MAC | UUID de nodo | UUID de sucursal
@@ -1236,13 +1265,20 @@ class MQTTBridge:
             log.exception('[STORAGE] No se pudo abrir SQLite; red/registro siguen disponibles')
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id='selfiq-gateway-bridge')
+        host, port, user, password, ca = mqtt_endpoint()
+        self._mqtt_endpoint = f'{host}:{port}'
+        if ca:
+            # Verificación estricta del certificado del broker; nunca insegura.
+            self.client.tls_set(ca_certs=ca)
+        if user:
+            self.client.username_pw_set(user, password or None)
         self.client.on_subscribe = self._on_subscribe
         self.client.on_connect_fail = self._on_connect_fail
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
-        self.client.connect_async('127.0.0.1', 1883, keepalive=45)
+        self.client.connect_async(host, port, keepalive=45)
         self.client.loop_start()
         self.worker = asyncio.create_task(self._worker(), name='selfiq-mqtt-registrations')
         self._ensure_cal_store()

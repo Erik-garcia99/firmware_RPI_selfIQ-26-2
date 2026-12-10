@@ -6,6 +6,7 @@ StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=-/etc/selfiq/backend.env
+EnvironmentFile=-/etc/selfiq/mqtt.env
 Type=simple
 User=root
 WorkingDirectory=/opt/selfiq
