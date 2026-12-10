@@ -24,9 +24,13 @@ rollback() {
 }
 trap rollback ERR
 cp -a "$task_source_dir/selfiq/." /opt/selfiq/selfiq/
+install -d -m 755 /opt/selfiq/tools
+install -m 755 "$task_source_dir/tools/setup_firewall.sh" /opt/selfiq/tools/setup_firewall.sh
 (cd /opt/selfiq && /opt/selfiq/.venv/bin/python -c 'from selfiq.app import create_app; from selfiq.mqtt_bridge import MQTTBridge; print("Puente MQTT instalado")')
 systemctl restart selfiq.service
 systemctl is-active --quiet selfiq.service
 trap - ERR
 journalctl -u selfiq.service -n 30 --no-pager
 echo 'Observe la conexion y el alta: sudo journalctl -u selfiq.service -f'
+echo 'Para actualizar las reglas del firewall: sudo bash /opt/selfiq/tools/setup_firewall.sh'
+echo 'Si usa redes IoT/administración personalizadas, conserve IOT_CIDR y ADMIN_CIDR al ejecutarlo.'

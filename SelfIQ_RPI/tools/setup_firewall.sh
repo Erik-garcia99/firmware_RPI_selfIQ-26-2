@@ -9,6 +9,22 @@ ssh_port="${SSH_PORT:-22}"
 iot_cidr="${IOT_CIDR:-}"
 admin_cidr="${ADMIN_CIDR:-}"
 ap_cidr="${AP_CIDR:-}"
+config_file="${SELFIQ_CONFIG:-/etc/selfiq/config.json}"
+
+# El AP debe quedar permitido incluso al ejecutar este script directamente.
+# La configuración instalada es autoritativa; sin ella usamos el AP de fábrica.
+if [[ -z "$ap_cidr" ]]; then
+  ap_cidr="$(python3 - "$config_file" <<'PY'
+import ipaddress, json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+settings = json.loads(path.read_text()) if path.exists() else {}
+ip = ipaddress.ip_address(settings.get('ap_ip', '192.168.50.1'))
+if ip.version != 4 or not ip.is_private or str(ip).split('.')[-1] != '1':
+    raise SystemExit('AP requiere una IPv4 privada terminada en .1 (/24)')
+print(ipaddress.ip_network(f'{ip}/24', strict=False))
+PY
+)"
+fi
 
 valid_cidr() {
   python3 - "$1" <<'PY'

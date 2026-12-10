@@ -57,6 +57,27 @@ al mismo rango privado libre. El programa rechaza solapar ese rango con STA.
 8. En arranque posterior con credenciales que funcionan, entra directamente
    a STA sin AP. Se puede reabrir por endpoint administrativo.
 
+## Firewall y red de configuración
+
+`install.sh` instala el firewall. Al ejecutar `tools/setup_firewall.sh`
+directamente, también se permite automáticamente la red `/24` de `ap_ip` en
+`/etc/selfiq/config.json` (sin configuración instalada: `192.168.50.0/24`).
+No hace falta indicar `AP_CIDR`; sigue disponible como override explícito.
+Esto habilita HTTP 80, TCP 5000, MQTT/TLS 8883, DNS UDP 53 y los servicios
+UDP 123/5353 para clientes del AP. SSH sigue restringido a `ADMIN_CIDR`.
+
+Para corregir instalaciones anteriores, desde este directorio actualizado:
+
+```bash
+sudo bash tools/setup_firewall.sh
+```
+
+Si se configuraron redes personalizadas, pasar los mismos `IOT_CIDR` y
+`ADMIN_CIDR` usados originalmente. El script regenera las reglas SelfIQ.
+`update_registration.sh` copia el script corregido a `/opt/selfiq/tools`,
+pero no reaplica reglas automáticamente para no cambiar permisos de
+administración existentes. Ejecutarlo no requiere reiniciar SelfIQ.
+
 ## AP+STA con una radio
 
 Modo por defecto: wlan0 para STA y uap0 virtual para AP. La misma radio trabaja
