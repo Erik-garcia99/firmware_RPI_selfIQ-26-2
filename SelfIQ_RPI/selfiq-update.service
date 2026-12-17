@@ -1,0 +1,11 @@
+[Unit]
+Description=SelfIQ gateway signed auto-update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/selfiq/.venv/bin/python /opt/selfiq/tools/selfiq_update.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1800

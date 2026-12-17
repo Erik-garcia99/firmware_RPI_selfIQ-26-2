@@ -1,16 +1,20 @@
 # SelfIQ · Raspberry Pi Zero 2 W
 
-Implementación inicial de aprovisionamiento en Python/FastAPI, NetworkManager,
-hostapd y dnsmasq. Servicio systemd al encender, sin intervención del comprador.
-SSH puede mantenerse habilitado para desarrollo. No incluye MQTT/backend cloud
-ni interfaz móvil; sí un endpoint autenticado para reabrir el AP desde una app.
+Gateway local en Python/FastAPI con NetworkManager, hostapd, dnsmasq, MQTT,
+cola SQLite y enlace HTTPS/WSS con el backend. Arranca mediante `selfiq.service`
+y se ejecuta desde `/opt/selfiq`. SSH se utiliza para desarrollo y soporte, no
+como paso habitual del comprador.
+
+La [guía principal del repositorio](../README.md) documenta instalación,
+actualización, observación MQTT, snapshots y pruebas de pérdida de Internet.
+Este documento amplía red, aprovisionamiento y protocolo local.
 
 ## Parámetros
 
 | Parámetro | Valor |
 |---|---|
 | SSID de configuración | SelfIQ-Admi |
-| Contraseña | $elfIQ-4dmi-1 |
+| Contraseña | Usar la configurada para el equipo; no publicarla en evidencias |
 | IP AP | 192.168.50.1/24 |
 | HTTP | http://192.168.50.1 (puerto 80) |
 | TCP ESP32 | 192.168.50.1:5000 |
@@ -104,7 +108,9 @@ No mezcles este servicio con una instalación antigua de dhcpcd/RaspAP u otros
 servicios que controlen las mismas interfaces. Se asume una Raspberry dedicada
 al proyecto. El instalador detiene los servicios globales hostapd/dnsmasq para
 usar instancias propias; no borra perfiles ajenos de NetworkManager.
-Requiere Internet para descargar apt/pip. No se ejecutó en tu Raspberry.
+Requiere Internet para descargar apt/pip. La ejecución de estos comandos en una
+instalación concreta debe verificarse con sus logs; esta guía no acredita por sí
+sola una instalación nueva.
 
 Configura país Wi-Fi, usuario y SSH al grabar la imagen con Raspberry Pi Imager.
 Para entregar el producto, no pongas Wi-Fi del cliente en Imager; instala y
@@ -177,11 +183,12 @@ SSID máximo 32 bytes; Personal password 8–63; Enterprise user 1–31 y passwo
 1–64. DATA máxima 160; LEN máxima usada por parser 161. No serialices el struct
 C directamente: el padding y los bitfields no son el formato de red.
 
-Los adjuntos ESP32 actuales NO interpretan correctamente esta respuesta.
-Lee esp32/CAMBIOS.md; esp32/reemplazos.c contiene funciones de referencia para
-integración. No se recompilaron tus módulos DHT/MQTT ni tu proyecto completo.
+Las notas en `esp32/CAMBIOS.md` y `esp32/reemplazos.c` son material de referencia.
+Para evaluar compatibilidad, comprobar el firmware realmente instalado y su
+registro en el gateway; no asumir que esos adjuntos reflejan el estado actual de
+los repositorios independientes de los nodos.
 
-## Reabrir AP (desarrollo / futura app)
+## Reabrir AP desde soporte local
 
 POST /admin/ap/enable requiere X-SelfIQ-Token. El token se genera al instalar y
 queda en /etc/selfiq/config.json (root, modo 600). No se publica en la página.
@@ -195,9 +202,10 @@ r = urllib.request.Request('http://127.0.0.1/admin/ap/enable', data=b'',
 print(urllib.request.urlopen(r).read().decode())
 PY
 ```
-Para integrarlo en una app falta emparejamiento seguro, descubrimiento de la
-IP STA y un transporte autenticado/cifrado. Usa un túnel SSH en desarrollo;
-no publiques el HTTP administrativo en Internet. Esta versión no tiene TLS.
+La app del sistema utiliza el backend y el canal WSS del gateway para sus
+operaciones; no debe llevar el token administrativo local. Para soporte directo,
+usar SSH o un túnel autorizado y no publicar el HTTP administrativo en Internet.
+El HTTP local no ofrece TLS; esto es distinto de los enlaces MQTT/TLS y HTTPS/WSS.
 La página funciona solo para clientes AP/localhost; desde LAN exige el token.
 No activa NAT: el AP sirve para configuración, no para compartir Internet.
 
@@ -206,23 +214,23 @@ No activa NAT: el AP sirve para configuración, no para compartir Internet.
 En tu computadora (sin tocar interfaces de red):
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt httpx
+.venv/bin/pip install -r requirements.txt httpx 'paho-mqtt>=2,<3'
 .venv/bin/python -m unittest discover -s tests -v
 ```
-Se comprobaron 19 pruebas: longitudes/TLVs, fragmentación y concatenación TCP,
-NACK, validación y almacenamiento atómico, temporizador, reconexión, fallos
-simulados de AP/STA, HTTP, protección de origen/token y cierre real de sockets.
-Las pruebas de red Wi-Fi usan un adaptador simulado; no acreditan brcmfmac,
-DHCP ni PEAP en hardware. Sintaxis Python y Bash revisadas.
+Registrar la salida y el número real de pruebas de cada corrida; no se fija aquí
+un recuento antiguo. Las suites cubren aprovisionamiento, validación, red simulada,
+almacenamiento, enlace y comandos según los archivos de `tests/`.
+Las pruebas de red con adaptadores simulados no acreditan brcmfmac, DHCP ni PEAP
+en hardware.
 
 Prueba física antes de entregar:
 1. Arranca sin credenciales: teléfono ve AP y obtiene IP .10–.200; abre página.
 2. Envía contraseña incorrecta: vuelve AP; no se reemplaza el perfil válido.
-3. Envía contraseña correcta: obtiene IP STA y reaparece AP con TCP.
+3. Envía contraseña correcta: obtiene IP STA. En primera configuración se cierra AP/TCP; abrir la ventana de alta explícitamente para agregar un nodo.
 4. En una computadora conectada al AP ejecuta:
    `python3 tools/esp_simulator.py --fragment` (no imprime contraseña).
-5. Integra los cambios ESP y prueba WPA2/Enterprise reales. Verifica NVS.
-6. Espera 5 min sin solicitudes: desaparece AP y TCP, STA/SSH siguen activos.
+5. Probar registro del firmware instalado y recuperación de su configuración NVS; Enterprise requiere configuración compatible en ambos extremos.
+6. Verificar el cierre al vencer la ventana utilizada: 120 s para altas o 600 s para actualización Wi-Fi; no confundirlas con el parámetro general de inactividad.
 7. Reinicia: usa credenciales sin AP. Apaga el router: AP vuelve.
 8. Prueba /admin/ap/enable. Comprueba que un cliente LAN sin token recibe 403.
 
