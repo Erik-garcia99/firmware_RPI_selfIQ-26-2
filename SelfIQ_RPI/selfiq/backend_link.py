@@ -57,7 +57,7 @@ class BackendLink:
         try:
             if command not in ('tcp.enable', 'tcp.disable', 'wifi.update', 'status', 'light.test',
                                'guide.start', 'guide.stop', 'guide.status',
-                               'node.reset', 'snapshot.request', 'roi.set',
+                               'node.reset', 'aforo.adjust', 'snapshot.request', 'roi.set',
                                'cfg.set', 'calibrate', 'calibration.commit',
                                'calibration.cancel', 'calibration.status'):
                 raise ValueError('Orden no permitida')

@@ -19,6 +19,7 @@ import paho.mqtt.client as mqtt
 from .backend_config import websocket_url
 from .outbox import Outbox, StorageFull
 from .node_control import reset_frame, parse_reset_result
+from .aforo_control import AforoControl
 from .calibration import (
     CalibrationCommandError,
     CalibrationStore,
@@ -96,6 +97,7 @@ class MQTTBridge:
         self._guide_capabilities_confirmed = {}
         self._guide_capabilities_wake = asyncio.Event()
         self._guide_capabilities_worker = None
+        self.aforo_control = AforoControl(self)
 
     def _api_url(self, suffix):
         base = urlsplit(websocket_url(self.config.backend_ws_url))
@@ -1072,11 +1074,14 @@ class MQTTBridge:
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         self.connected = False
+        self.aforo_control.disconnected()
         self.subscriptions_ready.clear()
         self._clear_guide_waiters()
         log.warning('MQTT broker desconectado: %s', reason_code)
 
     def _on_message(self, client, userdata, message):
+        if self.aforo_control.receive(message):
+            return
         parts = message.topic.split('/')
         if len(parts) == 5 and parts[3:] == ['control', 'result']:
             if message.retain or len(message.payload) > 512:

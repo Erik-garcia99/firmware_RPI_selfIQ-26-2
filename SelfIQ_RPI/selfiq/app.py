@@ -129,7 +129,7 @@ def create_app(config, network=None):
     jobs = set()
 
     async def execute(command, message=None):
-        if command in {'snapshot.request', 'roi.set', 'cfg.set', 'light.test', 'guide.start',
+        if command in {'aforo.adjust', 'snapshot.request', 'roi.set', 'cfg.set', 'light.test', 'guide.start',
                        'guide.stop', 'guide.status', 'calibrate',
                        'calibration.commit', 'calibration.cancel', 'calibration.status'}:
             body = message or {}
@@ -153,6 +153,8 @@ def create_app(config, network=None):
                     'outbox': mqtt_bridge.outbox.status() if mqtt_bridge.outbox else None}
         if command == 'node.reset':
             return await asyncio.to_thread(mqtt_bridge.reset_node, message or {})
+        if command == 'aforo.adjust':
+            return await asyncio.to_thread(mqtt_bridge.aforo_control.adjust, message or {})
         if command == 'snapshot.request':
             return await asyncio.to_thread(mqtt_bridge.request_snapshot, message or {})
         if command == 'roi.set':
