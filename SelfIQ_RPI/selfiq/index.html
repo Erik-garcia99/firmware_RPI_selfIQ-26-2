@@ -63,6 +63,13 @@
     white-space: pre-line
   }
 
+  #tokenstatus:not(:empty) {
+    background: #eef6fb;
+    border: 1px solid #506779;
+    border-radius: 12px;
+    padding: 16px;
+  }
+
   small {
     color: #506779
   }
@@ -77,22 +84,68 @@
     <button id="submit">Conectar y comprobar</button>
   </form>
   <hr>
-  <h2>Registrar Raspberry</h2>
-  <p>Introduce el token de tu sucursal. Este paso no cambia el Wi-Fi.</p>
-  <form id="backendform">
-    <label>Token de sucursal</label><input id="branchtoken" type="password" required autocomplete="off" minlength="32"
-      maxlength="255">
-    <button id="register">Guardar y registrar</button>
+  <h2 id="backendheading">Registrar Raspberry</h2>
+  <p id="tokenhelp">Primero guarda el token de tu sucursal y después conecta el Wi-Fi de tu tienda.
+    El token se guarda en la Raspberry sin Internet; el servicio lo validará cuando tenga conexión.</p>
+  <form id="backendform" aria-labelledby="backendheading">
+    <label for="branchtoken">Token de sucursal</label><input id="branchtoken" type="password" required autocomplete="off" minlength="32"
+      maxlength="255" aria-describedby="tokenhelp" autocapitalize="none" spellcheck="false">
+    <button id="register" type="submit">Guardar token</button>
   </form>
+  <p id="tokenstatus" role="status" aria-atomic="true"></p>
   <p id="registration" role="status"></p>
   <p id="status" role="status">Cargando estado…</p><small>Durante la comprobación el Wi-Fi de configuración puede
     desconectarse. Vuelve a SelfIQ-Admi y abre http://__AP_IP__. No necesitas Internet para esta página.</small>
 </main>
 <script>
   const session = '__SESSION__'; const el = id => document.getElementById(id);
-  async function status() {try {const r = await fetch('/status'); if (!r.ok) throw Error(); const s = await r.json(); el('status').textContent = (s.estado === 'conectado' ? 'Raspberry conectada a ' + s.ssid : s.estado === 'conectando' ? 'Comprobando Wi-Fi…' : 'Esperando configuración.') + (s.error ? '\n' + s.error : '') + (s.segundos_para_cierre !== null ? '\nAP se cerrará en ' + s.segundos_para_cierre + ' s sin solicitudes de ESP32.' : ''); el('submit').disabled = s.estado === 'conectando'; el('registration').textContent = ({not_configured: 'Introduce el token de tu sucursal.', connecting: 'Comprobando registro…', registered: 'Equipo registrado.', token_invalid: 'El token ya no es válido. Introduce el token vigente de tu sucursal.', registration_rejected: 'No se pudo registrar el equipo. Revisa el token o contacta a soporte.', backend_unavailable: 'No se pudo conectar con el servicio. Se volverá a intentar.'}[s.registration_status] || 'Comprobando registro…')} catch {el('status').textContent = 'Reconéctate a SelfIQ-Admi y recarga esta página para ver el resultado.'} }
+  let tokenSaved = false;
+  function showTokenSaved() {
+    const message = 'Token recibido y guardado en la Raspberry. Puedes continuar con el Wi-Fi de tu tienda. Esto aún no confirma el registro con el servicio.';
+    if (el('tokenstatus').textContent !== message) el('tokenstatus').textContent = message;
+  }
+  async function status() {
+    try {
+      const r = await fetch('/status');
+      if (!r.ok) throw Error();
+      const s = await r.json();
+      // Restore confirmation after reload, without overwriting submission errors.
+      if (s.registration_token_saved) {
+        tokenSaved = true;
+        if (!el('tokenstatus').textContent) showTokenSaved();
+      }
+      el('status').textContent = (s.estado === 'conectado' ? 'Raspberry conectada a ' + s.ssid : s.estado === 'conectando' ? 'Comprobando Wi-Fi…' : 'Esperando configuración.') + (s.error ? '\n' + s.error : '') + (s.segundos_para_cierre !== null ? '\nAP se cerrará en ' + s.segundos_para_cierre + ' s sin solicitudes de ESP32.' : '');
+      el('submit').disabled = s.estado === 'conectando';
+      const registrationMessage = tokenSaved && s.estado !== 'conectado'
+        ? 'Registro con el servicio pendiente: conecta el Wi-Fi de tu tienda con acceso a Internet.'
+        : ({not_configured: 'Introduce el token de tu sucursal.', connecting: 'Comprobando registro…', registered: 'Equipo registrado.', token_invalid: 'El token ya no es válido. Introduce el token vigente de tu sucursal.', registration_rejected: 'No se pudo registrar el equipo. Revisa el token o contacta a soporte.', backend_unavailable: 'No se pudo conectar con el servicio. Se volverá a intentar.'}[s.registration_status] || 'Comprobando registro…');
+      if (el('registration').textContent !== registrationMessage) el('registration').textContent = registrationMessage;
+    } catch {
+      el('status').textContent = 'Reconéctate a SelfIQ-Admi y recarga esta página para ver el resultado.';
+    }
+  }
   el('form').onsubmit = async e => {e.preventDefault(); el('submit').disabled = true; try {const r = await fetch('/configure', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-SelfIQ-Session': session}, body: JSON.stringify({kind: 1, ssid: el('ssid').value, password: el('password').value, username: ''})}); const s = await r.json(); el('status').textContent = s.mensaje || s.detail; if (r.ok) el('password').value = ''} catch {el('status').textContent = 'La conexión cambió. Reconéctate al AP y recarga.'} finally {el('submit').disabled = false} };
-  el('backendform').onsubmit = async e => {e.preventDefault(); el('register').disabled = true; try {const r = await fetch('/backend/configure', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-SelfIQ-Session': session}, body: JSON.stringify({branch_token: el('branchtoken').value.trim()})}); const result = await r.json(); el('registration').textContent = result.message || result.detail; if (r.ok) el('branchtoken').value = ''} catch {el('registration').textContent = 'No pudo guardarse el registro. Reintenta.'} finally {el('register').disabled = false} };
+  el('backendform').onsubmit = async e => {
+    e.preventDefault();
+    el('register').disabled = true;
+    el('tokenstatus').textContent = 'Guardando token en la Raspberry…';
+    try {
+      const r = await fetch('/backend/configure', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-SelfIQ-Session': session}, body: JSON.stringify({branch_token: el('branchtoken').value.trim()})});
+      const result = await r.json();
+      if (!r.ok) {
+        el('tokenstatus').textContent = typeof result.detail === 'string' ? result.detail : 'No se pudo guardar el token. Revisa el dato e inténtalo de nuevo.';
+        return;
+      }
+      tokenSaved = true;
+      showTokenSaved();
+      el('branchtoken').value = '';
+      el('registration').textContent = 'El registro con el servicio se comprobará cuando haya conexión a Internet.';
+    } catch {
+      el('tokenstatus').textContent = 'No se pudo confirmar que el token se guardó. Mantente conectado a SelfIQ-Admi y vuelve a intentarlo.';
+    } finally {
+      el('register').disabled = false;
+    }
+  };
   status(); setInterval(status, 4000);
 </script>
 

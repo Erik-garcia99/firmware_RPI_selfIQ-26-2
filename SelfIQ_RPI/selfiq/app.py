@@ -357,6 +357,7 @@ def create_app(config, network=None):
                 'outbox': mqtt_bridge.outbox.status() if mqtt_bridge.outbox else None,
                 **ctrl.status(), 'tcp_activo': tcp.server is not None, 'backend_conectado': backend.connected,
                 'gateway_id': config.gateway_id, 'branch_id': backend.branch_id,
+                'registration_token_saved': bool(config.gateway_token),
                 'registration_status': backend.registration_status,
                 'registration_message': backend.registration_message,
                 'registration_alert': 'Corrija el token de sucursal' if backend.registration_status in ('token_invalid', 'registration_rejected') else None}

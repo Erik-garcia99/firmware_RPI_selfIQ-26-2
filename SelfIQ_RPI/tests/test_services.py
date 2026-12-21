@@ -13,6 +13,30 @@ from selfiq.protocol import *
 from test_selfiq import FakeNetwork
 
 class HTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_token_saved_confirmation_without_wifi_or_backend(self):
+        c = Config(backend_ws_url='wss://example.com/ws/gateways')
+        app = create_app(c, FakeNetwork())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url='http://127.0.0.1') as client:
+            page = await client.get('/')
+            session = re.search(r"const session\s*=\s*'([^']+)'", page.text).group(1)
+            self.assertFalse((await client.get('/status')).json()['registration_token_saved'])
+            token = 'test-token-' + 'T' * 32
+            response = await client.post('/backend/configure',
+                headers={'X-SelfIQ-Session': session}, json={'branch_token': token})
+            self.assertEqual(response.status_code, 200)
+            state = (await client.get('/status')).json()
+            self.assertTrue(state['registration_token_saved'])
+            self.assertFalse(state['backend_conectado'])
+            self.assertEqual(state['estado'], 'esperando_configuracion')
+            self.assertNotIn(token, response.text)
+            self.assertNotIn(token, str(state))
+            self.assertTrue(Path(c.gateway_state_file).exists())
+            invalid = await client.post('/backend/configure',
+                headers={'X-SelfIQ-Session': session}, json={'branch_token': 'bad'})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertEqual(c.gateway_token, token)
+
     async def test_rest_reopen_reuses_credentials_without_web_and_closes_sockets(self):
         with tempfile.TemporaryDirectory() as d:
             c = replace(Config(), state_file=d + '/credentials.json', admin_token='T'*32,
